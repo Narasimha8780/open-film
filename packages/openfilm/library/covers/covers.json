@@ -1,0 +1,107 @@
+{
+ "version": 1,
+ "groups": [
+  {
+   "id": "frame",
+   "name": {
+    "en": "Over the picture",
+    "zh-CN": "叠在画面上",
+    "ja": "画面に重ねる",
+    "ko": "화면 위에",
+    "es": "Sobre la imagen"
+   }
+  },
+  {
+   "id": "design",
+   "name": {
+    "en": "Designs",
+    "zh-CN": "独立设计",
+    "ja": "デザイン",
+    "ko": "디자인",
+    "es": "Diseños"
+   }
+  }
+ ],
+ "categories": [
+  {
+   "id": "knowledge",
+   "name": {
+    "en": "Talks & tips",
+    "zh-CN": "口播知识",
+    "ja": "解説",
+    "ko": "지식·팁",
+    "es": "Charlas y consejos"
+   }
+  },
+  {
+   "id": "vlog",
+   "name": {
+    "en": "Vlog",
+    "zh-CN": "Vlog",
+    "ja": "Vlog",
+    "ko": "브이로그",
+    "es": "Vlog"
+   }
+  },
+  {
+   "id": "food",
+   "name": {
+    "en": "Food",
+    "zh-CN": "美食",
+    "ja": "グルメ",
+    "ko": "음식",
+    "es": "Comida"
+   }
+  },
+  {
+   "id": "game",
+   "name": {
+    "en": "Games",
+    "zh-CN": "游戏",
+    "ja": "ゲーム",
+    "ko": "게임",
+    "es": "Juegos"
+   }
+  },
+  {
+   "id": "review",
+   "name": {
+    "en": "Reviews",
+    "zh-CN": "测评",
+    "ja": "レビュー",
+    "ko": "리뷰",
+    "es": "Reseñas"
+   }
+  },
+  {
+   "id": "film",
+   "name": {
+    "en": "Film",
+    "zh-CN": "影视",
+    "ja": "映画",
+    "ko": "영화",
+    "es": "Cine"
+   }
+  },
+  {
+   "id": "news",
+   "name": {
+    "en": "News",
+    "zh-CN": "新闻",
+    "ja": "ニュース",
+    "ko": "뉴스",
+    "es": "Noticias"
+   }
+  },
+  {
+   "id": "design",
+   "name": {
+    "en": "Pure design",
+    "zh-CN": "纯设计",
+    "ja": "デザイン",
+    "ko": "디자인",
+    "es": "Diseño puro"
+   }
+  }
+ ]
+}

@@ -1,0 +1,130 @@
+name: Deploy OpenFilm to GCP
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+env:
+  PROJECT_ID: home-serv-513015
+  REGION: us-central1
+  REPO_NAME: narasimha8780
+  JOB_NAME: openfilm-render
+  SERVICE_NAME: openfilm-dashboard
+  BUCKET_NAME: ai-models
+
+jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      gpu: ${{ steps.filter.outputs.gpu }}
+      dashboard: ${{ steps.filter.outputs.dashboard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: filter
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(git rev-list --count HEAD)" -lt 2 ]; then
+            echo "gpu=true" >> "$GITHUB_OUTPUT"
+            echo "dashboard=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED="$(git diff --name-only HEAD~1 HEAD)"
+          if echo "$CHANGED" | grep -qE '^(Dockerfile|entrypoint\.sh|openfilm/|\.github/workflows/deploy\.yml)'; then
+            echo "gpu=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "gpu=false" >> "$GITHUB_OUTPUT"
+          fi
+          if echo "$CHANGED" | grep -qE '^(dashboard/|\.github/workflows/deploy\.yml)'; then
+            echo "dashboard=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "dashboard=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy-gpu-job:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.gpu == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push openfilm-gpu image
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/openfilm-gpu:${{ github.sha }}"
+          LATEST="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/openfilm-gpu:latest"
+          docker build -t "$IMAGE" -t "$LATEST" .
+          docker push "$IMAGE"
+          docker push "$LATEST"
+
+      - name: Deploy Cloud Run Job (openfilm-render)
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/openfilm-gpu:${{ github.sha }}"
+          if gcloud beta run jobs describe "$JOB_NAME" --region="$REGION" --project="$PROJECT_ID" >/dev/null 2>&1; then
+            ACTION="update"
+          else
+            ACTION="create"
+          fi
+          gcloud beta run jobs "$ACTION" "$JOB_NAME" \
+            --image="$IMAGE" \
+            --region="$REGION" \
+            --project="$PROJECT_ID" \
+            --cpu=20 \
+            --memory=80Gi \
+            --gpu=1 \
+            --gpu-type=nvidia-rtx-pro-6000 \
+            --no-gpu-zonal-redundancy \
+            --task-timeout=3600s \
+            --max-retries=0 \
+            --set-env-vars="MODE=doctor" \
+            --add-volume="name=films,type=cloud-storage,bucket=${BUCKET_NAME}" \
+            --add-volume-mount="volume=films,mount-path=/films"
+
+  deploy-dashboard:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.dashboard == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - name: Build and push openfilm-dashboard image
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${SERVICE_NAME}:${{ github.sha }}"
+          LATEST="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${SERVICE_NAME}:latest"
+          docker build -t "$IMAGE" -t "$LATEST" ./dashboard
+          docker push "$IMAGE"
+          docker push "$LATEST"
+
+      - name: Deploy Cloud Run Service (openfilm-dashboard)
+        run: |
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/${SERVICE_NAME}:${{ github.sha }}"
+          gcloud run deploy "$SERVICE_NAME" \
+            --image="$IMAGE" \
+            --region="$REGION" \
+            --project="$PROJECT_ID" \
+            --platform=managed \
+            --cpu=1 \
+            --memory=512Mi \
+            --min-instances=0 \
+            --max-instances=2 \
+            --no-allow-unauthenticated \
+            --set-env-vars="PROJECT_ID=${PROJECT_ID},REGION=${REGION},JOB_NAME=${JOB_NAME},BUCKET_NAME=${BUCKET_NAME}"

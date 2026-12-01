@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenFilm Cloud Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --card: #131822;
+      --border: #232b3b;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 16px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      justify-content: space-between;
+      background: #0f141d;
+    }
+    header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    .meta { font-size: 13px; color: var(--muted); }
+    .meta code { color: var(--text); background: #1c2331; padding: 2px 6px; border-radius: 4px; }
+    main {
+      max-width: 1120px;
+      margin: 24px auto;
+      padding: 0 20px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+    }
+    @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+    }
+    .card.full { grid-column: 1 / -1; }
+    .card h2 { margin: 0 0 14px; font-size: 15px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input, select {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0b0e14;
+      color: var(--text);
+      font-size: 14px;
+    }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
+    .field { margin-bottom: 12px; }
+    .checkbox-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 13px; }
+    .checkbox-row input { width: auto; }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: 0;
+      border-radius: 6px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary { background: #1f2937; color: var(--text); border: 1px solid var(--border); }
+    button.secondary:hover { background: #2b3648; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status-msg { margin-top: 10px; font-size: 13px; min-height: 20px; }
+    .status-msg.ok { color: var(--ok); }
+    .status-msg.err { color: var(--err); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; font-size: 12px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge.SUCCEEDED { background: rgba(34,197,94,0.15); color: var(--ok); }
+    .badge.FAILED { background: rgba(239,68,68,0.15); color: var(--err); }
+    .badge.RUNNING, .badge.PENDING { background: rgba(245,158,11,0.15); color: var(--warn); }
+    video { width: 100%; max-height: 280px; border-radius: 8px; background: #000; margin-top: 10px; }
+    a { color: #60a5fa; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .actions { display: flex; gap: 8px; align-items: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>OpenFilm Cloud Dashboard</h1>
+      <div class="meta" id="config-meta">Loading configuration...</div>
+    </div>
+    <div class="actions">
+      <button class="secondary" id="btn-doctor">Run GPU Doctor</button>
+      <button class="secondary" id="btn-refresh">Refresh</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>Start Render Job</h2>
+      <div class="field">
+        <label for="source-type">Source</label>
+        <select id="source-type">
+          <option value="bucket">GCS Bucket Project (/films/&lt;project&gt;)</option>
+          <option value="url">GitHub / GitLab URL (FILM_URL)</option>
+        </select>
+      </div>
+      <div class="field" id="bucket-project-wrap">
+        <label for="project-select">Bucket Project Folder</label>
+        <select id="project-select"></select>
+      </div>
+      <div class="field" id="film-url-wrap" style="display:none;">
+        <label for="film-url">Film Repository URL</label>
+        <input id="film-url" placeholder="https://github.com/Narasimha8780/my-film" />
+      </div>
+      <div class="row">
+        <div>
+          <label for="fps">FPS (optional)</label>
+          <input id="fps" type="number" placeholder="30 or 60" />
+        </div>
+        <div>
+          <label for="workers">Workers (optional)</label>
+          <input id="workers" type="number" placeholder="4" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="out-path">Output Path (optional)</label>
+        <input id="out-path" placeholder="/films/my-project/out.mp4" />
+      </div>
+      <div class="checkbox-row">
+        <input id="four-k" type="checkbox" />
+        <label for="four-k" style="margin:0;color:var(--text);">Render in 4K (--4k)</label>
+      </div>
+      <button id="btn-render">Start Render</button>
+      <div class="status-msg" id="render-status"></div>
+    </section>
+
+    <section class="card">
+      <h2>Upload Project File to Bucket</h2>
+      <div class="field">
+        <label for="upload-project">Project Folder Name</label>
+        <input id="upload-project" placeholder="my-video" />
+      </div>
+      <div class="field">
+        <label for="upload-files">Select Files (e.g. film.html, assets)</label>
+        <input id="upload-files" type="file" multiple />
+      </div>
+      <button id="btn-upload">Upload to GCS</button>
+      <div class="status-msg" id="upload-status"></div>
+      <hr style="border:0;border-top:1px solid var(--border);margin:16px 0;" />
+      <div class="meta" id="bucket-summary">Loading bucket files...</div>
+    </section>
+
+    <section class="card full">
+      <h2>Rendered Videos</h2>
+      <div id="videos-empty" class="meta">No rendered videos found in bucket yet.</div>
+      <table id="videos-table" style="display:none;">
+        <thead>
+          <tr><th>File</th><th>Size</th><th>Updated</th><th>Actions</th></tr>
+        </thead>
+        <tbody id="videos-body"></tbody>
+      </table>
+      <video id="video-player" controls style="display:none;"></video>
+    </section>
+
+    <section class="card full">
+      <h2>Recent Job Executions</h2>
+      <table>
+        <thead>
+          <tr><th>Execution</th><th>Status</th><th>Mode / Target</th><th>Started</th><th>Logs</th></tr>
+        </thead>
+        <tbody id="exec-body">
+          <tr><td colspan="5" class="meta">Loading executions...</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    async function api(url, opts) {
+      const res = await fetch(url, opts);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      return data;
+    }
+
+    function formatBytes(bytes) {
+      if (!bytes) return '0 B';
+      const units = ['B', 'KB', 'MB', 'GB'];
+      const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+      return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i]}`;
+    }
+
+    $('source-type').addEventListener('change', (e) => {
+      const isUrl = e.target.value === 'url';
+      $('bucket-project-wrap').style.display = isUrl ? 'none' : 'block';
+      $('film-url-wrap').style.display = isUrl ? 'block' : 'none';
+    });
+
+    async function loadConfig() {
+      const cfg = await api('/api/config');
+      $('config-meta').innerHTML =
+        `Project: <code>${cfg.projectId}</code> &middot; Region: <code>${cfg.region}</code> &middot; Job: <code>${cfg.jobName}</code> &middot; Bucket: <code>gs://${cfg.bucketName}</code>`;
+    }
+
+    async function loadFiles() {
+      const data = await api('/api/files');
+      const select = $('project-select');
+      const prev = select.value;
+      select.innerHTML = '';
+      if (data.projects.length === 0) {
+        select.innerHTML = '<option value="">(no project folders in bucket)</option>';
+      } else {
+        for (const p of data.projects) {
+          const opt = document.createElement('option');
+          opt.value = p;
+          opt.textContent = p;
+          select.appendChild(opt);
+        }
+        if (prev && data.projects.includes(prev)) select.value = prev;
+      }
+
+      $('bucket-summary').textContent = `${data.projects.length} project folder(s), ${data.totalFiles} total object(s) in bucket.`;
+
+      const tbody = $('videos-body');
+      tbody.innerHTML = '';
+      if (data.videos.length === 0) {
+        $('videos-empty').style.display = 'block';
+        $('videos-table').style.display = 'none';
+      } else {
+        $('videos-empty').style.display = 'none';
+        $('videos-table').style.display = 'table';
+        for (const v of data.videos) {
+          const tr = document.createElement('tr');
+          const streamUrl = `/api/files/stream?name=${encodeURIComponent(v.name)}`;
+          tr.innerHTML = `
+            <td><code>${v.name}</code></td>
+            <td>${formatBytes(v.size)}</td>
+            <td>${v.updated ? new Date(v.updated).toLocaleString() : '-'}</td>
+            <td class="actions">
+              <button class="secondary" data-play="${streamUrl}">Play</button>
+              <a href="${streamUrl}&download=1">Download</a>
+            </td>
+          `;
+          tbody.appendChild(tr);
+        }
+        tbody.querySelectorAll('button[data-play]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const player = $('video-player');
+            player.src = btn.getAttribute('data-play');
+            player.style.display = 'block';
+            player.play().catch(() => {});
+          });
+        });
+      }
+    }
+
+    async function loadExecutions() {
+      const data = await api('/api/executions');
+      const tbody = $('exec-body');
+      tbody.innerHTML = '';
+      if (!data.executions.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="meta">No executions found yet.</td></tr>';
+        return;
+      }
+      for (const ex of data.executions) {
+        const mode = ex.env?.MODE || 'render';
+        const target = ex.env?.PROJECT_DIR || ex.env?.FILM_URL || '-';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><code>${ex.name}</code></td>
+          <td><span class="badge ${ex.status}">${ex.status}</span></td>
+          <td><code>${mode}</code> ${target !== '-' ? `&middot; <code>${target}</code>` : ''}</td>
+          <td>${ex.createTime ? new Date(ex.createTime).toLocaleString() : '-'}</td>
+          <td>${ex.logUri ? `<a href="${ex.logUri}" target="_blank" rel="noreferrer">View Logs</a>` : '-'}</td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+
+    async function refreshAll() {
+      await Promise.allSettled([loadConfig(), loadFiles(), loadExecutions()]);
+    }
+
+    $('btn-refresh').addEventListener('click', refreshAll);
+
+    $('btn-doctor').addEventListener('click', async () => {
+      const status = $('render-status');
+      status.className = 'status-msg';
+      status.textContent = 'Starting GPU doctor execution...';
+      try {
+        await api('/api/jobs/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'doctor' }),
+        });
+        status.className = 'status-msg ok';
+        status.textContent = 'Doctor job started!';
+        await loadExecutions();
+      } catch (err) {
+        status.className = 'status-msg err';
+        status.textContent = err.message;
+      }
+    });
+
+    $('btn-render').addEventListener('click', async () => {
+      const status = $('render-status');
+      status.className = 'status-msg';
+      status.textContent = 'Starting render job...';
+      const sourceType = $('source-type').value;
+      const payload = {
+        mode: 'render',
+        project: sourceType === 'bucket' ? $('project-select').value : '',
+        filmUrl: sourceType === 'url' ? $('film-url').value : '',
+        fps: $('fps').value,
+        workers: $('workers').value,
+        outPath: $('out-path').value,
+        fourK: $('four-k').checked,
+      };
+      try {
+        await api('/api/jobs/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        status.className = 'status-msg ok';
+        status.textContent = 'Render job started!';
+        await loadExecutions();
+      } catch (err) {
+        status.className = 'status-msg err';
+        status.textContent = err.message;
+      }
+    });
+
+    $('btn-upload').addEventListener('click', async () => {
+      const status = $('upload-status');
+      const project = $('upload-project').value.trim().replace(/^\/+|\/+$/g, '');
+      const files = $('upload-files').files;
+      if (!project) {
+        status.className = 'status-msg err';
+        status.textContent = 'Enter a project folder name.';
+        return;
+      }
+      if (!files.length) {
+        status.className = 'status-msg err';
+        status.textContent = 'Select at least one file.';
+        return;
+      }
+      status.className = 'status-msg';
+      status.textContent = `Uploading ${files.length} file(s)...`;
+      try {
+        for (const f of files) {
+          const objectName = `${project}/${f.name}`;
+          await api(`/api/files/upload?name=${encodeURIComponent(objectName)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': f.type || 'application/octet-stream' },
+            body: f,
+          });
+        }
+        status.className = 'status-msg ok';
+        status.textContent = `Uploaded ${files.length} file(s) to ${project}/.`;
+        await loadFiles();
+      } catch (err) {
+        status.className = 'status-msg err';
+        status.textContent = err.message;
+      }
+    });
+
+    refreshAll();
+    setInterval(loadExecutions, 10000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,452 @@
+// @ts-check
+/**
+ * The example films the Projects window and the Community offer, the Community's news and the shelves it opens on:
+ * all read from the Community's index (OpenFilm's service, community-index.mjs: its `examples`, `news` and
+ * `featured`), or from OPENFILM_EXAMPLES_INDEX (another address, or a file on this computer, to try a new index). An
+ * example is a whole project someone shared in the Community: its files kept by OpenFilm's service (fetch-hosted.mjs),
+ * which serves its poster and, once the Community cut it for streaming, where it plays (`playback`: its HLS, a preview
+ * for its card, its frames for the bar). A film listed from a repository, as the Community's index listed them before
+ * it was OpenFilm's own, is no example: OpenFilm reads none from GitHub. Unreachable, or not an index: no examples,
+ * and the window shows none.
+ *
+ *   { "examples": [{ "name": "one-prompt", "owner": "openfilm", "via": "openfilm", "title": "…", "description": "…",
+ *       "duration": 90.9, "category": "music-video", "hosted": { "parts": ["edit"], "files": 98, "bytes": 188743680,
+ *       "manifest": "<sha256>" }, "playback": { "master": "https://…/master.m3u8", "preview": "https://…/preview.mp4" } }],
+ *     "news": [{ "id": "2026-11-17-examples", "title": { "en": "…" }, "text": { "en": "…" }, "link": "openfilm://community/examples",
+ *       "from": "2026-11-17", "until": "2026-12-31" }],
+ *     "featured": { "shelves": [{ "id": "start-here", "title": { "en": "…" }, "text": { "en": "…" },
+ *       "items": ["example:openfilm/one-prompt", "skill:openfilm/replicate"] }], "makers": ["mira"] } }
+ *
+ * The Community's index shows at once after the first time: the last one read is kept in Studio's home and shown
+ * while the service is asked in the background (Studio asks as it starts); one that cannot be read, or has no examples
+ * yet, leaves them shown. OpenFilm comes with no copy of it: a new person sees the examples once the service answers.
+ *
+ * `duration` is seconds or "m:ss". Optional: `category` (what kind of film it is, as the examples window groups them:
+ * a short word such as "launch" or "explainer").
+ */
+import { wordsOf } from './community-words.mjs';
+import { hostedAddress } from './fetch-hosted.mjs';
+import { mkdirSync, readFileSync, statSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { studioHomeDir } from '../../src/locations.mjs';
+import { isProjectFolder } from '../../src/project-folder.mjs';
+import { fetchCommunityIndex } from './community-index.mjs';
+
+/**
+ * The Community's own index, read from OpenFilm's service (community-index.mjs): this word names it where another
+ * index is named by its address or its file.
+ */
+export const EXAMPLES_INDEX = 'openfilm';
+/* an index read is kept a while (what the Community approves shows within it; the service keeps its index a minute),
+   one that failed is tried again sooner */
+const KEEP_MS = 2 * 60 * 1000;
+const RETRY_MS = 60 * 1000;
+const NAME = /^[\w.-]+$/;
+/** Where the last of the Community's indexes read is kept, for the next start. */
+const savedIndex = (/** @type {string} */ home) => join(home, 'cache', 'examples-index.json');
+
+/**
+ * @typedef {{ title: string, from: number, to: number }} ExampleSegment
+ * @typedef {{ id: string, title: string, description: string, words?: import('./community-words.mjs').Words, poster: string | null, video: string | null,
+ *   duration: number | null, url: string, category: string | null, segments: ExampleSegment[], owner: string, shared?: true,
+ *   contents?: { parts: string[], files: number | null, bytes: number | null },
+ *   playback?: { master: string, preview?: string, frames?: { url: string, step: number, width: number, height: number, columns: number, count: number } } }} Example
+ *   `shared`: someone shared it from OpenFilm (its `owner` is their name in the Community, not a GitHub login);
+ *   `contents`: what one shared so holds, as its page says before it is copied (the parts it was shared with, the edit
+ *   always; how many files; how large)
+ * @typedef {{ id: string, title: Record<string, string>, text: Record<string, string>, image: string | null,
+ *   link: string | null, from: string, until: string | null }} News
+ * @typedef {{ kind: 'skill' | 'example' | 'pack' | 'asset', id: string }} FeaturedItem
+ *   `id` as OpenFilm knows the thing: a skill's `owner/name`, an example's id here, a pack's `by/slug`, an asset's
+ *   `category/slug`
+ * @typedef {{ id: string, title: Record<string, string>, text: Record<string, string>, items: FeaturedItem[] }} FeaturedShelf
+ * @typedef {{ shelves: FeaturedShelf[], makers: string[], pins: string[] }} Featured
+ *   `pins`: the posts pinned over the others, by their owner and name (`<owner>/<name>`)
+ */
+
+/**
+ * Where a film shared from OpenFilm is played, as the index says it (http(s) addresses only), or null.
+ * @param {unknown} raw
+ * @returns {{ master: string, preview?: string, frames?: { url: string, step: number, width: number, height: number, columns: number, count: number } } | null}
+ */
+function playbackOf(raw) {
+  const p = /** @type {Record<string, any> | null} */ (raw && typeof raw === 'object' ? raw : null);
+  const https = (/** @type {unknown} */ v) => typeof v === 'string' && /^https?:\/\/\S+$/.test(v) && v.length <= 2000;
+  if (!p || !https(p.master) || !/\.m3u8(\?|$)/.test(p.master)) return null;
+  const f = p.frames && typeof p.frames === 'object' ? p.frames : null;
+  const n = (/** @type {unknown} */ v, /** @type {number} */ max) => typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= max;
+  const frames = f && https(f.url) && n(f.step, 600) && n(f.width, 640) && n(f.height, 640) && n(f.columns, 100) && n(f.count, 10_000)
+    ? { url: f.url, step: f.step, width: f.width, height: f.height, columns: f.columns, count: f.count } : null;
+  return { master: p.master, ...(https(p.preview) ? { preview: p.preview } : {}), ...(frames ? { frames } : {}) };
+}
+
+/** "1:29" or 89 → 89; anything else → null. @param {unknown} value */
+export function exampleSeconds(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null;
+  const m = typeof value === 'string' ? /^(?:(\d+):)?(\d{1,2}):(\d{2})$|^(\d+(?:\.\d+)?)$/.exec(value.trim()) : null;
+  if (!m) return null;
+  if (m[4]) return Number(m[4]) || null;
+  return (Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3])) || null;
+}
+
+/**
+ * The examples an index lists, each with the address that fetches it: the films shared from OpenFilm, their files
+ * with OpenFilm's service (fetch-hosted.mjs), which is asked for them with the digest the index says they have. Each
+ * is told by its account and its name, as two accounts may each have a film of one name. A film listed from a
+ * repository, and an entry not well formed, are left out.
+ * @param {unknown} raw
+ * @returns {Example[]}
+ */
+export function readExamples(raw) {
+  const index = /** @type {any} */ (raw);
+  if (!index || typeof index !== 'object' || !Array.isArray(index.examples)) return [];
+  /** @type {Example[]} */
+  const out = [];
+  for (const entry of index.examples.slice(0, 50)) {
+    if (!entry || typeof entry !== 'object' || typeof entry.title !== 'string' || !entry.title.trim() || entry.via !== 'openfilm') continue;
+    const { owner, name } = entry;
+    const manifest = entry.hosted?.manifest;
+    if (typeof owner !== 'string' || !/^(?=[a-z0-9_-]*[a-z])[a-z0-9](?:[a-z0-9_-]{0,37}[a-z0-9])?$/.test(owner) || typeof name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 40
+      || typeof manifest !== 'string' || !/^[a-f0-9]{64}$/.test(manifest)) continue;
+    const poster = `${hostedAddress(owner, name)}/poster`;
+    /* what it holds, as its page says before it is copied: the parts it was shared with, its files and bytes */
+    const hosted = entry.hosted ?? {};
+    const parts = Array.isArray(hosted.parts) ? hosted.parts.filter((/** @type {unknown} */ p) => typeof p === 'string' && /^[a-z][\w-]{0,40}$/.test(p)).slice(0, 12) : [];
+    const count = (/** @type {unknown} */ n) => (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null);
+    const contents = parts.length || count(hosted.files) != null ? { parts, files: count(hosted.files), bytes: count(hosted.bytes) } : null;
+    /* where anyone plays it, once the Community put it there (its HLS, a preview for its card, its frames for the bar) */
+    const playback = playbackOf(entry.playback);
+    out.push({
+      id: `${owner}.${name}`,
+      title: entry.title.trim().slice(0, 80),
+      description: typeof entry.description === 'string' ? entry.description.trim().slice(0, 300) : '',
+      ...(wordsOf(entry.words) ? { words: wordsOf(entry.words) } : {}),
+      poster,
+      video: playback?.preview ?? null,
+      duration: exampleSeconds(entry.duration),
+      url: hostedAddress(owner, name, manifest),
+      category: typeof entry.category === 'string' && /^[\w-]{1,30}$/.test(entry.category) ? entry.category : null,
+      segments: segmentsOf(entry.segments),
+      owner,
+      shared: true,
+      /* when it was first listed, its tags, the language of its words and what is spoken in it */
+      ...(typeof entry.at === 'string' && Number.isFinite(Date.parse(entry.at)) ? { at: new Date(entry.at).toISOString() } : {}),
+      ...(tagsOf(entry.tags).length ? { tags: tagsOf(entry.tags) } : {}),
+      ...(typeof entry.language === 'string' && LANGUAGE.test(entry.language) ? { language: entry.language } : {}),
+      ...(typeof entry.spoken === 'string' && (entry.spoken === 'none' || LANGUAGE.test(entry.spoken)) ? { spoken: entry.spoken } : {}),
+      ...(contents ? { contents } : {}),
+      ...(playback ? { playback } : {}),
+    });
+  }
+  return out;
+}
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+/** A language as the Community names one: `en`, `zh-CN`, `fr`… */
+const LANGUAGE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/;
+/** A film's chapters as the index carries them (its segments): each titled, in order, a stretch of it. @param {unknown} raw */
+function segmentsOf(raw) {
+  if (!Array.isArray(raw)) return [];
+  /** @type {{ title: string, from: number, to: number }[]} */
+  const out = [];
+  for (const s of raw.slice(0, 200)) {
+    const title = typeof s?.title === 'string' ? s.title.trim().slice(0, 80) : '';
+    const from = Number(s?.from), to = Number(s?.to);
+    if (!title || !Number.isFinite(from) || !Number.isFinite(to) || from < (out.at(-1)?.to ?? 0) - 0.001 || to <= from) return out.length > 1 ? out : [];
+    out.push({ title, from, to });
+  }
+  return out.length > 1 ? out : [];
+}
+/** A film's tags: up to 8 words. @param {unknown} raw */
+function tagsOf(raw) {
+  return Array.isArray(raw) ? [...new Set(raw.filter((t) => typeof t === 'string' && t.trim() && t.trim().length <= 24).map((t) => t.trim()))].slice(0, 8) : [];
+}
+/** A language's words: `{ en, zh-CN, … }`, each a short line; English must be there. @param {unknown} v @param {number} max */
+const words = (v, max) => {
+  if (!v || typeof v !== 'object') return null;
+  /** @type {Record<string, string>} */
+  const out = {};
+  for (const [lang, text] of Object.entries(v)) if (/^[a-z]{2}(?:-[A-Z]{2})?$/.test(lang) && typeof text === 'string' && text.trim()) out[lang] = text.trim().slice(0, max);
+  return out.en ? out : null;
+};
+
+/**
+ * The news an index lists, newest first, those whose days are now (`today`, YYYY-MM-DD, by this computer's clock): a
+ * title, a line, a picture (an https address) and where it leads (an https address,
+ * or `openfilm://community/<line>`). Entries that are not well formed are left out.
+ * @param {unknown} raw @param {string} [today]
+ * @returns {News[]}
+ */
+export function readNews(raw, today = new Date().toLocaleDateString('sv')) {
+  const list = /** @type {any} */ (raw)?.news;
+  if (!Array.isArray(list)) return [];
+  /** @type {News[]} */
+  const out = [];
+  for (const entry of list.slice(0, 20)) {
+    const title = words(entry?.title, 60);
+    if (!title || typeof entry.id !== 'string' || !NAME.test(entry.id) || !DAY_RE.test(String(entry.from))) continue;
+    const until = DAY_RE.test(String(entry.until)) ? String(entry.until) : null;
+    if (entry.from > today || (until && until < today)) continue;
+    const image = typeof entry.image === 'string' && /^https:\/\/\S+$/.test(entry.image) ? entry.image : null;
+    const link = typeof entry.link === 'string' && (/^https:\/\/\S+$/.test(entry.link) || /^openfilm:\/\/community\/[a-z]+$/.test(entry.link)) ? entry.link : null;
+    out.push({ id: entry.id, title, text: words(entry.text, 140) ?? {}, image, link, from: entry.from, until });
+  }
+  return out.sort((a, b) => b.from.localeCompare(a.from));
+}
+
+/* a thing on a shelf, as the Community's featured.json names it: its kind, then its owner (or category) and its name */
+const FEATURED_ITEM = /^(skill|example|pack|asset):([a-z0-9][\w.-]{0,99})\/([a-z0-9][\w.-]{0,99})$/;
+const NO_SHELVES = () => /** @type {Featured} */ ({ shelves: [], makers: [], pins: [] });
+
+/**
+ * The shelves an index puts forward (its `featured`: what a maintainer picked, in their order) and the makers it
+ * names: each shelf a title, a line and its things, each thing by its kind and the id OpenFilm knows it by. Shelves
+ * and things that are not well formed are left out; an index without any is no shelves. Whether a thing named is
+ * still there to show is for whoever shows it: the things are read elsewhere (the skills, the library).
+ * @param {unknown} raw
+ * @returns {Featured}
+ */
+export function readFeatured(raw) {
+  const index = /** @type {any} */ (raw);
+  const out = NO_SHELVES();
+  /* the posts pinned (`tutorial:<owner>/<name>`), whatever shelves there are */
+  for (const pin of Array.isArray(index?.featured?.pins) ? index.featured.pins.slice(0, 6) : []) {
+    const at = typeof pin === 'string' ? /^tutorial:([a-z0-9][\w-]{0,38})\/([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(pin) : null;
+    if (at && !out.pins.includes(`${at[1]}/${at[2]}`)) out.pins.push(`${at[1]}/${at[2]}`);
+  }
+  const list = index?.featured?.shelves;
+  if (!Array.isArray(list)) return out;
+  for (const shelf of list.slice(0, 8)) {
+    const title = words(shelf?.title, 60);
+    if (!title || typeof shelf.id !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(shelf.id) || shelf.id.length > 40 || !Array.isArray(shelf.items)) continue;
+    if (out.shelves.some((x) => x.id === shelf.id)) continue;
+    /** @type {FeaturedItem[]} */
+    const items = [];
+    for (const item of shelf.items.slice(0, 12)) {
+      const at = typeof item === 'string' ? FEATURED_ITEM.exec(item) : null;
+      if (!at) continue;
+      const kind = /** @type {FeaturedItem['kind']} */ (at[1]);
+      /* an example by its id here, its account and its name (readExamples) */
+      const id = kind !== 'example' ? `${at[2]}/${at[3]}` : `${at[2]}.${at[3]}`;
+      if (!items.some((x) => x.kind === kind && x.id === id)) items.push({ kind, id });
+    }
+    if (items.length) out.shelves.push({ id: shelf.id, title, text: words(shelf.text, 140) ?? {}, items });
+  }
+  for (const maker of Array.isArray(index.featured?.makers) ? index.featured.makers.slice(0, 12) : []) {
+    if (typeof maker === 'string' && /^(?=[a-z0-9_-]*[a-z])[a-z0-9](?:[a-z0-9_-]{0,37}[a-z0-9])?$/.test(maker) && !out.makers.includes(maker)) out.makers.push(maker);
+  }
+  return out;
+}
+
+/** What an index gives: its examples, its news, its shelves and its tutorials. @typedef {{ examples: Example[], news: unknown, featured: Featured, tutorials?: Tutorial[] }} Read */
+
+/**
+ * A tutorial the Community lists (its index's `tutorials`): its words, licence, how long it is and how many pictures
+ * it holds, the film it goes with; its Markdown and pictures are fetched when it is opened (community-share.mjs).
+ * @typedef {{ owner: string, name: string, title: string, description: string, words?: import('./community-words.mjs').Words, language: string, languages: string[], type: string, at?: string, tags: string[], license: string, version: number, length: number, pictures: number, film?: string, cover: boolean, coverDrawn?: boolean }} Tutorial
+ *   `cover`: false for a post of words only; `coverDrawn`: its cover is one of OpenFilm's drawn ones, not a picture of its own
+ */
+
+/**
+ * The boards a post goes in (the Community's COMMUNITY_ARTICLE_TYPES): the four articles had, then a film shown, a
+ * question, a talk, people sought to make one with. One it does not know is read as a tutorial.
+ */
+export const POST_BOARDS = ['tutorial', 'making-of', 'lessons', 'review', 'showcase', 'question', 'discussion', 'collab'];
+
+/** The tutorials an index lists, those well formed. @param {any} raw @returns {Tutorial[]} */
+export function readTutorials(raw) {
+  const list = Array.isArray(raw?.tutorials) ? raw.tutorials : [];
+  return list.flatMap((/** @type {any} */ t) => {
+    if (t?.kind !== 'tutorial' || typeof t.owner !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,38}$/.test(t.owner) || typeof t.name !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(t.name)
+      || typeof t.title !== 'string' || !t.title.trim()) return [];
+    return [{
+      owner: t.owner, name: t.name, title: t.title.slice(0, 80), description: typeof t.description === 'string' ? t.description.slice(0, 300) : '',
+      language: typeof t.language === 'string' ? t.language : 'en',
+      languages: Array.isArray(t.languages) ? t.languages.filter((/** @type {unknown} */ x) => typeof x === 'string').slice(0, 8) : [typeof t.language === 'string' ? t.language : 'en'],
+      type: POST_BOARDS.includes(t.type) ? t.type : 'tutorial', cover: Boolean(t.cover), ...(t.cover && t.coverDrawn === true ? { coverDrawn: true } : {}), tags: Array.isArray(t.tags) ? t.tags.filter((/** @type {unknown} */ x) => typeof x === 'string').slice(0, 8) : [],
+      license: typeof t.license === 'string' ? t.license : 'CC0-1.0', version: Number.isInteger(t.version) ? t.version : 1,
+      length: Number.isInteger(t.length) ? t.length : 0, pictures: Number.isInteger(t.pictures) ? t.pictures : 0,
+      ...(typeof t.film === 'string' && /^example:/.test(t.film) ? { film: t.film } : {}),
+      ...(typeof t.at === 'string' && !Number.isNaN(Date.parse(t.at)) ? { at: t.at } : {}),
+      ...(wordsOf(t.words) ? { words: wordsOf(t.words) } : {}),
+    }];
+  });
+}
+
+/**
+ * The Community's tutorials, read from the same index. Never fails: none when it lists none or cannot be read.
+ * @param {{ source?: string, fetchImpl?: typeof fetch, home?: string }} [options]
+ */
+export async function listTutorials(options = {}) {
+  return (await listed(options)).tutorials ?? [];
+}
+
+/** @type {Map<string, { at: number, ok: boolean, read: Read }>} */
+const cache = new Map();
+
+/** @type {Map<string, Promise<Read>>} */
+const reading = new Map();
+
+/* bumped when the index read here is forgotten: a read begun before keeps nothing of what it read */
+let generation = 0;
+/* a share just went live from here: until OpenFilm's service has been asked again, the Community's index is waited
+   for, not shown from the copy kept on disk, so what was shared is in the next list */
+let askFirst = false;
+
+/**
+ * Forget the index read here: a share just went live, and the next list (articles, films, shelves) asks OpenFilm's
+ * service and waits for its answer.
+ */
+export function forgetIndex() {
+  generation += 1;
+  cache.clear();
+  reading.clear();
+  askFirst = true;
+}
+
+/** An index kept on disk (the last read); null when there is none or it lists no examples. @param {string} file */
+function indexAt(file) {
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    const examples = readExamples(raw);
+    return examples.length ? { examples, news: raw?.news ?? null, featured: readFeatured(raw), tutorials: readTutorials(raw) } : null;
+  } catch { return null; }
+}
+
+/** What the Community's index showed last, kept in Studio's home. @param {string} home */
+const keptIndex = (home) => indexAt(savedIndex(home));
+
+/**
+ * The index read (cached a while). Never fails: an index that cannot be read is no examples and no news.
+ * The Community's index never waits on the service when there is one to show: the last read (here, then in Studio's
+ * home), while the service is asked in the background.
+ * @param {{ source?: string, fetchImpl?: typeof fetch, home?: string }} options
+ * @returns {Promise<Read>}
+ */
+async function listed({ source = process.env.OPENFILM_EXAMPLES_INDEX || EXAMPLES_INDEX, fetchImpl = fetch, home = studioHomeDir() }) {
+  const kept = cache.get(source);
+  if (kept && Date.now() - kept.at < (kept.ok ? KEEP_MS : RETRY_MS)) return kept.read;
+  if (source === EXAMPLES_INDEX && !askFirst) {
+    const now = kept?.ok ? kept.read : keptIndex(home);
+    const asked = readIndex(source, fetchImpl, home);
+    if (now?.examples.length) { asked.catch(() => {}); return now; }
+    return asked;
+  }
+  return readIndex(source, fetchImpl, home);
+}
+
+/**
+ * The examples, read from the index. Never fails.
+ * @param {{ source?: string, fetchImpl?: typeof fetch, home?: string }} [options]
+ */
+export async function listExamples(options = {}) {
+  return (await listed(options)).examples;
+}
+
+/**
+ * The Community's news that is now, read from the same index. Never fails.
+ * @param {{ source?: string, fetchImpl?: typeof fetch, home?: string, today?: string }} [options]
+ */
+export async function listNews(options = {}) {
+  return readNews({ news: (await listed(options)).news }, options.today);
+}
+
+/**
+ * The shelves the Community opens on and the makers it puts forward, read from the same index. Never fails: none when
+ * the index has none or cannot be read.
+ * @param {{ source?: string, fetchImpl?: typeof fetch, home?: string }} [options]
+ */
+export async function listFeatured(options = {}) {
+  return (await listed(options)).featured;
+}
+
+/** The index read now (one read at a time), kept here and, the Community's, in Studio's home. */
+function readIndex(/** @type {string} */ source, /** @type {typeof fetch} */ fetchImpl, /** @type {string} */ home) {
+  if (!reading.has(source)) {
+    const read = fetchIndex(source, fetchImpl, home).finally(() => { if (reading.get(source) === read) reading.delete(source); });
+    reading.set(source, read);
+  }
+  return /** @type {Promise<Read>} */ (reading.get(source));
+}
+
+async function fetchIndex(/** @type {string} */ source, /** @type {typeof fetch} */ fetchImpl, /** @type {string} */ home) {
+  const begun = generation;
+  /** @type {Read} */
+  let read = { examples: [], news: null, featured: NO_SHELVES() };
+  let ok = false;
+  try {
+    /* the Community's index: from OpenFilm's service */
+    const raw = source === EXAMPLES_INDEX ? (await fetchCommunityIndex(fetchImpl, { accept: (v) => Boolean(v) && typeof v === 'object' })).raw
+      : /^https?:\/\//.test(source) ? await fetchImpl(source, { signal: AbortSignal.timeout(5000) }).then((res) => (res.ok ? res.json() : null))
+        : JSON.parse(await readFile(source, 'utf8'));
+    read = { examples: readExamples(raw), news: raw?.news ?? null, featured: readFeatured(raw), tutorials: readTutorials(raw) };
+    ok = raw != null;
+    /* begun before the index was forgotten: what it read may be from before the share, so it is not kept */
+    if (begun !== generation) return read;
+    if (ok && source === EXAMPLES_INDEX && read.examples.length) {
+      try { mkdirSync(dirname(savedIndex(home)), { recursive: true }); writeFileSync(savedIndex(home), JSON.stringify(raw)); } catch { /* kept here only */ }
+    }
+  } catch { /* offline, private, or not an index: none */ }
+  /* the Community's index unread, or listing no examples yet: the examples shown so far stay (its news, when it has
+     some; its shelves, when it was read) */
+  if (source === EXAMPLES_INDEX && !read.examples.length) {
+    const before = cache.get(source)?.read ?? keptIndex(home);
+    if (before) read = { examples: before.examples, news: read.news ?? before.news, featured: ok ? read.featured : before.featured, tutorials: ok ? read.tutorials : before.tutorials };
+  }
+  if (begun !== generation) return read;
+  if (source === EXAMPLES_INDEX) askFirst = false;
+  /* a failed read keeps the last good one */
+  const kept = cache.get(source);
+  if (!ok && kept?.ok) { kept.at = Date.now() - KEEP_MS + RETRY_MS; return kept.read; }
+  cache.set(source, { at: Date.now(), ok, read });
+  return read;
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * The film an example renders to, to play on its page: a video at the top of its folder that none of the pages there
+ * plays itself (the project's own render, which `openfilm render` writes beside its film), the largest if there are
+ * several; null when it has none, or no page. @param {string} folder @returns {string | null}
+ */
+export function exampleVideo(folder) {
+  let names;
+  try { names = readdirSync(folder); } catch { return null; }
+  const pages = names.filter((name) => /\.html?$/i.test(name)).map((name) => { try { return readFileSync(join(folder, name), 'utf8'); } catch { return ''; } });
+  if (!pages.length) return null;
+  let best = null, bytes = 0;
+  for (const name of names) {
+    if (!/\.(mp4|webm|mov|m4v)$/i.test(name) || pages.some((page) => page.includes(name))) continue;
+    const size = statSync(join(folder, name)).size;
+    if (size > bytes) { best = name; bytes = size; }
+  }
+  return best;
+}
+
+/**
+ * An example's folder on this computer, for an agent to read how it is made (a part of it pointed at from the chat):
+ * fetched from OpenFilm's service into Studio's cache (`<home>/cache/examples/<id>`, fetched again after a day).
+ * Throws when there is no such example or it cannot be fetched.
+ * @param {string} id
+ * @param {{ home: string, source?: string, fetchFolder: (url: string, into: string) => Promise<string>, now?: () => number }} options
+ *   `fetchFolder`: a listed film's address (fetch-hosted.mjs) fetched into a folder, → where it landed
+ */
+export async function exampleFolder(id, { home, source = process.env.OPENFILM_EXAMPLES_INDEX || EXAMPLES_INDEX, fetchFolder, now = Date.now }) {
+  if (!NAME.test(id) || id === '.' || id === '..') throw new Error('There is no such example.');
+  const example = (await listExamples({ source })).find((e) => e.id === id);
+  if (!example) throw new Error('There is no such example.');
+  const cache = join(home, 'cache', 'examples');
+  const dir = join(cache, id);
+  try { if (now() - statSync(dir).mtimeMs < DAY && isProjectFolder(dir)) return dir; } catch { /* not kept yet */ }
+  await mkdir(cache, { recursive: true });
+  const work = await mkdtemp(join(cache, `.${id}-`));
+  try {
+    const landed = await fetchFolder(example.url, work);
+    await rm(dir, { recursive: true, force: true });
+    await rename(landed, dir);
+    return dir;
+  } finally {
+    await rm(work, { recursive: true, force: true }).catch(() => {});
+  }
+}

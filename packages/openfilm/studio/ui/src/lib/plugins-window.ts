@@ -1,0 +1,85 @@
+/**
+ * The Community window (components/PluginsWindow): whether it is open, on which place, and the page shown in it (a
+ * skill's, by its uid or the name agents know it by, `plugin:<id>` one of OpenFilm's own, `asset:<id>` one of the
+ * library's things, `pack:<id>` a pack), for whoever opens it: the workbench switch's menu, the app's chat (its
+ * button, a skill named in a message), the library drawer, a link.
+ */
+import * as React from 'react';
+
+import type { FeatureKind } from '@/components/feature-kinds';
+import { studioHost } from './host';
+
+/**
+ * A place in the window: Mine (the person's plugins and skills); Featured (the Community's first page: the shelves a
+ * maintainer picked, then some of each kind); the Community's plugins, its skills, its things for the library
+ * (`assets`, or one kind of them, `kind:<kind>`); its examples (whole projects, made to start from); Publish; the
+ * Community's sources; an author.
+ */
+export type PluginsLine = 'mine' | 'featured' |
+  /* the Library page's own, drawn by the Community's pane: its Tools (plugins, skills, connectors) and its saved packs */
+  'tools' | 'packs' | 'plugins' | 'skills' | 'assets' | 'examples' | `kind:${FeatureKind}` | 'publish' | 'sources' | `author:${string}`
+  /* the person's own profile (made there when they have none); their creator studio (its dashboard, comments and
+     followers by `sub`; its works are 'publish') */
+  | 'me' | 'studio'
+  /* an article being written (library/ArticleWritePage: Publish ▾ Article; `write:<owner>/<name>`, a listed one's next
+     version); a film being published, by its project (library/FilmPublishPage) */
+  | 'write' | `write:${string}` | `film-publish:${string}` | `code-publish:${string}`
+  /* the desktop page's own places: OpenFilm's guides, the model leaderboard, the makers (library/CommunityHome) */
+  | 'tutorials' | 'benchmark' | 'creators';
+export interface PluginsWindowState { open: boolean; line: PluginsLine; page: string | null; query?: string; /** the place's sub-level (a kind of plugin, a category of skill) */ sub?: string | null }
+
+/** The Community's kinds of plugins. The services and the models on this computer are Settings' (Settings › Services). */
+export const PLUGIN_CATEGORIES = [
+  { key: 'editors', title: 'assetDrawer.shelfEditors' },
+  { key: 'connectors', title: 'assetDrawer.shelfConnectors' },
+] as const;
+
+/** Where it opens: what the Community puts forward. */
+export const FIRST_LINE: PluginsLine = 'featured';
+/**
+ * A place by a name it had before (a link kept from then): what the person has is Mine; workbenches and connectors
+ * are plugins; the starred are gone (what one keeps is added).
+ */
+const OLD: Record<string, PluginsLine> = {
+  discover: 'plugins', 'kind:plugins': 'plugins', 'kind:skills': 'skills', 'kind:workbenches': 'plugins', 'kind:connectors': 'plugins', added: 'mine', favorites: 'mine',
+  'added:plugins': 'mine', 'added:skills': 'mine', 'added:assets': 'assets', 'favorites:plugins': 'mine', 'favorites:skills': 'mine', 'favorites:assets': 'assets',
+};
+const named = (line: string): PluginsLine => OLD[line] ?? line as PluginsLine;
+
+let state: PluginsWindowState = { open: false, line: FIRST_LINE, page: null };
+const listeners = new Set<() => void>();
+const set = (next: PluginsWindowState) => { state = next; for (const l of listeners) l(); };
+
+/**
+ * Studio in a browser has no Community (it is the edit and the canvas alone): every way into it says what the desktop
+ * app adds instead (shell/top-bar sets how, opening components/DesktopDialog).
+ */
+let desktopOffer: (() => void) | null = null;
+export function setDesktopOffer(fn: (() => void) | null): void { desktopOffer = fn; }
+
+/** Open the window: on a list, and on a page in it (none: the list); `query`: what its search starts with. */
+export function openPlugins(how: { line?: PluginsLine | string; page?: string | null; query?: string; sub?: string | null } = {}): void {
+  if (!studioHost) { desktopOffer?.(); return; }
+  set({ open: true, line: how.line ? named(how.line) : how.page ? state.line : FIRST_LINE, page: how.page ?? null, ...(how.query ? { query: how.query } : {}), sub: how.sub ?? null });
+}
+export function closePlugins(): void { set({ ...state, open: false, page: null }); }
+export function showPluginsLine(line: PluginsLine | string, sub: string | null = null): void { set({ ...state, line: named(line), page: null, sub }); }
+export function showPluginsPage(page: string | null): void { set({ ...state, page }); }
+
+/** The page of an example film in the Community: `example:` and its id. */
+export const EXAMPLE_PAGE = 'example:';
+/**
+ * An example opened (a film on a shelf, a notification, the agent's chat): its page is the Community's, among its
+ * example films (library/ExamplePage), where it is watched, copied into a new project, or pointed at.
+ */
+export function openExample(id: string): void { openPlugins({ line: 'examples', page: `${EXAMPLE_PAGE}${id}` }); }
+
+/**
+ * A film's notes (作品说明, the Community's document naming it) opened on their own: read in the Tutorials place
+ * (library/CommunityHome TutorialsPage), by their maker and name as the place's sub-level; the place lists none.
+ */
+export function openTutorial(owner: string, name: string): void { openPlugins({ line: 'tutorials', sub: `${owner}/${name}` }); }
+
+export function usePluginsWindow(): PluginsWindowState {
+  return React.useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; }, () => state);
+}

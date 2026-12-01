@@ -1,0 +1,10 @@
+openfilm/.git
+openfilm/apps
+openfilm/e2e
+openfilm/docs
+openfilm/**/node_modules
+openfilm/**/.DS_Store
+.git
+*.mp4
+*.mov
+*.webm

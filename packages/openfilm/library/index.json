@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "groups": {},
+  "items": [
+    {
+      "id": "text/text",
+      "cat": "text",
+      "group": "basic",
+      "name": {
+        "en": "Default text",
+        "zh-CN": "默认文本",
+        "ja": "デフォルトテキスト",
+        "ko": "기본 텍스트",
+        "es": "Texto"
+      },
+      "kind": "page",
+      "durationMs": 3000,
+      "src": "text.html",
+      "w": 1600,
+      "h": 260,
+      "fit": 0.14,
+      "about": "A single line of words whose font, size, color, style, entrance, loop and exit can all be changed. For any title, caption or label.",
+      "tags": [
+        "title",
+        "subtitle",
+        "minimal"
+      ]
+    },
+    {
+      "id": "text/motions/in-none",
+      "cat": "text",
+      "group": "in",
+      "name": {
+        "en": "None",
+        "zh-CN": "无",
+        "ja": "なし",
+        "ko": "없음",
+        "es": "Ninguna"
+      },
+      "kind": "textmotion",
+      "vars": {
+        "--in": "none",
+        "--in-time": "0.6s"
+      },
+      "about": "Text appears at once with no entrance animation. For plain captions that should not move.",
+      "tags": [
+        "minimal",
+        "subtitle"
+      ]
+    },
+    {
+      "id": "text/motions/loop-none",
+      "cat": "text",
+      "group": "loop",
+      "name": {
+        "en": "None",
+        "zh-CN": "无",
+        "ja": "なし",
+        "ko": "없음",
+        "es": "Ninguna"
+      },
+      "kind": "textmotion",
+      "vars": {
+        "--loop": "none"
+      },
+      "about": "Text stays still while it shows, with no looping movement. For plain, steady captions.",
+      "tags": [
+        "minimal",
+        "subtitle"
+      ]
+    },
+    {
+      "id": "text/motions/out-none",
+      "cat": "text",
+      "group": "out",
+      "name": {
+        "en": "None",
+        "zh-CN": "无",
+        "ja": "なし",
+        "ko": "없음",
+        "es": "Ninguna"
+      },
+      "kind": "textmotion",
+      "vars": {
+        "--out": "none",
+        "--out-time": "0.5s"
+      },
+      "about": "Text disappears at once at the end with no exit animation. For plain captions that cut away.",
+      "tags": [
+        "minimal",
+        "subtitle"
+      ]
+    }
+  ]
+}
